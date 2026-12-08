@@ -1,12 +1,13 @@
 'use client';
 import Link from 'next/link';
-import {Button,Input,InputNumber,Select,Spin,Tag,Upload,message as antdMessage} from 'antd';
-import {ArrowRight,CheckCircle2,ImagePlus,MessageCircleMore,Plus,Sparkles,Send,ShieldCheck,Scissors} from 'lucide-react';
+import {Button,Input,InputNumber,Spin,Tag,Upload} from 'antd';
+import {ArrowRight,ChevronDown,ImagePlus,Plus,Sparkles,Send,ShieldCheck,Scissors} from 'lucide-react';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {useRouter} from 'next/navigation';
 import {useAuth,RequireAuth} from '@/components/Auth';
 import {api,upload,money} from '@/lib/api';
 import {PageTitle} from '@/components/Shared';
+import './mobile.css';
 
 type Design={neckline:string|null;sleeveType:string|null;embroidery:string|null;color:string|null;silhouette:string|null};
 type Requirements={garmentType:string|null;serviceType:'CUSTOM_STITCHING'|'ALTERATION'|null;occasion:string|null;budgetMax:number|null;preferredDeliveryDays:number|null;pincode:string|null;design:Design;additionalInstructions:string;missingInformation:string[];uncertainty:string[]};
@@ -20,9 +21,19 @@ const empty:Requirements={garmentType:null,serviceType:null,occasion:null,budget
  design:{neckline:null,sleeveType:null,embroidery:null,color:null,silhouette:null},additionalInstructions:'',missingInformation:[],uncertainty:[]};
 const examples=['Blouse for a wedding under ₹2,000','Jeans alteration near 110086','A kurta with full sleeves in seven days'];
 function num(n:number|null){return n===null?undefined:n;}
+const mobileStudio='(max-width: 690px)';
+const keyboardField='input:not([type=file]):not([type=button]):not([readonly]),textarea:not([readonly]),[contenteditable=true]';
+function isKeyboardField(target:EventTarget|null){return target instanceof HTMLElement&&target.matches(keyboardField);}
+function sameComposer(from:EventTarget|null,to:EventTarget|null){
+ if(!(from instanceof HTMLElement)||!(to instanceof HTMLElement))return false;
+ const composer=from.closest('.ai-composer');
+ return !!composer&&composer.contains(to);
+}
 export default function AiStudio(){return <RequireAuth><AiStudioScreen/></RequireAuth>}
 function AiStudioScreen(){
  const {user}=useAuth(),router=useRouter(),bottom=useRef<HTMLDivElement>(null);
+ const workspace=useRef<HTMLDivElement>(null),messages=useRef<HTMLDivElement>(null),mobileHistory=useRef<HTMLDetailsElement>(null);
+ const [editing,setEditing]=useState(false);
  const [config,setConfig]=useState<{enabled:boolean;maxImages:number;maxImageBytes:number;dailyLimit:number}|null>(null);
  const [sessions,setSessions]=useState<Session[]>([]),[conversation,setConversation]=useState<Conversation|null>(null);
  const [draft,setDraft]=useState(''),[requirements,setRequirements]=useState<Requirements>(empty);
@@ -33,7 +44,46 @@ function AiStudioScreen(){
   try{const [c,s]=await Promise.all([api<{enabled:boolean;maxImages:number;maxImageBytes:number;dailyLimit:number}>('/ai/config'),api<Session[]>('/ai/conversations')]);setConfig(c);setSessions(s);}catch(e){setError((e as Error).message);}
  },[]);
  useEffect(()=>{if(user)void load();},[user?.id,load]);
- useEffect(()=>{bottom.current?.scrollIntoView({behavior:'smooth',block:'nearest'});},[conversation?.messages.length,busy]);
+ useEffect(()=>{
+  if(window.matchMedia(mobileStudio).matches){
+   // Scrolling to a new message must not jump the document away from a focused field.
+   const thread=messages.current;
+   if(thread)thread.scrollTop=thread.scrollHeight;
+  }else bottom.current?.scrollIntoView({behavior:'smooth',block:'nearest'});
+ },[conversation?.id,conversation?.messages.length,busy]);
+ useEffect(()=>{
+  const root=workspace.current,viewport=window.visualViewport;
+  const mobile=window.matchMedia(mobileStudio);
+  if(!root)return;
+  let frame=0;
+  let previousHeight=viewport?.height??window.innerHeight;
+  function resize(){
+   cancelAnimationFrame(frame);
+   frame=requestAnimationFrame(()=>{
+    const height=viewport?.height??window.innerHeight;
+    const shrinking=height<previousHeight-2;
+    previousHeight=height;
+    if(!mobile.matches){root?.style.removeProperty('--ai-visible-height');return;}
+    root?.style.setProperty('--ai-visible-height',`${height}px`);
+    const field=document.activeElement;
+    if(!shrinking||!root?.contains(field)||!isKeyboardField(field)||!(field instanceof HTMLElement))return;
+    const box=(field.closest('.ai-composer')||field).getBoundingClientRect();
+    const bottom=(viewport?.offsetTop??0)+height-12;
+    if(box.bottom>bottom)window.scrollBy({top:box.bottom-bottom,behavior:'instant'});
+   });
+  }
+  resize();
+  viewport?.addEventListener('resize',resize);
+  window.addEventListener('resize',resize);
+  mobile.addEventListener('change',resize);
+  return ()=>{
+   cancelAnimationFrame(frame);
+   viewport?.removeEventListener('resize',resize);
+   window.removeEventListener('resize',resize);
+   mobile.removeEventListener('change',resize);
+  };
+ },[]);
+
  async function open(id:string){
   setBusy(true);setError('');
   try{const c=await api<Conversation>('/ai/conversations/'+id);setConversation(c);setRequirements(c.requirements||empty);setConfirmed(!!c.confirmedAt);setRecommendations([]);setSelection(null);setStagedImages([]);}
@@ -92,18 +142,29 @@ function AiStudioScreen(){
    setConfirmed(true);router.push(data.bookingUrl);
   }catch(e){setError((e as Error).message);}finally{setBusy(false);}
  }
- return <div className="container ai-studio">
+ const history=sessions.map(s=><button type="button" key={s.id} className={'ai-history-item'+(conversation?.id===s.id?' active':'')} onClick={()=>{if(mobileHistory.current)mobileHistory.current.open=false;void open(s.id);}} aria-current={conversation?.id===s.id?'true':undefined}>{s.title}<span className="ai-history-date">{new Date(s.updatedAt).toLocaleDateString('en-IN',{day:'numeric',month:'short'})}</span></button>);
+ return <div className="container ai-studio" ref={workspace} data-editing={editing?'true':undefined}
+  onFocusCapture={e=>{if(isKeyboardField(e.target))setEditing(true);}}
+  onBlurCapture={e=>{
+   if(sameComposer(e.target,e.relatedTarget))return;
+   if(!isKeyboardField(e.relatedTarget)||!e.currentTarget.contains(e.relatedTarget as Node))setEditing(false);
+  }}>
+
   <PageTitle eyebrow="StitchMate AI" title="Your personal tailoring copilot" lead="Turn an idea or reference photo into a clear design brief. Find verified local tailor gigs and request a real quotation."/>
   {!config?.enabled&&<div className="notice ai-config-notice" role="status">AI Copilot is not enabled yet. The normal <Link href="/gigs">tailor marketplace</Link> and booking features are available.</div>}
   <div className="ai-workspace">
    <aside className="ai-conversations card">
     <div className="ai-side-heading"><h3>Your ideas</h3><Button icon={<Plus size={16}/>} type="primary" onClick={()=>void start()} disabled={!config?.enabled||busy}>New</Button></div>
-    {sessions.length===0?<p className="small-note">Start a new idea to save a tailoring conversation.</p>:sessions.map(s=><button type="button" key={s.id} className={'ai-history-item'+(conversation?.id===s.id?' active':'')} onClick={()=>void open(s.id)}>{s.title}<span>{new Date(s.updatedAt).toLocaleDateString('en-IN',{day:'numeric',month:'short'})}</span></button>)}
+    {sessions.length===0?<p className="small-note ai-history-help">Start a new idea to save a tailoring conversation.</p>:<>
+     <div className="ai-history-desktop">{history}</div>
+     <details className="ai-history-mobile" ref={mobileHistory}><summary>Saved ideas ({sessions.length}) <ChevronDown size={16} aria-hidden="true"/></summary><div className="ai-history-list">{history}</div></details>
+    </>}
+
     <div className="ai-privacy-note"><ShieldCheck size={17}/> Private to your account · Reference photos are shared with the AI provider only when you send them</div>
    </aside>
    <section className="ai-chat card">
     <div className="ai-chat-heading"><div className="ai-bot-icon"><Sparkles size={22}/></div><div><h2>StitchMate Copilot</h2><p>Design guidance and real tailor recommendations</p></div></div>
-    <div className="ai-chat-scroll" aria-live="polite" aria-label="Conversation messages">
+    <div className="ai-chat-scroll" ref={messages} aria-live="polite" aria-label="Conversation messages">
      {!conversation?<div className="ai-welcome"><div className="ai-sparkle"><Scissors size={30}/></div><h3>What would you like to make?</h3><p>Describe an outfit, a fit issue or a reference image. You decide every detail before booking.</p><Button type="primary" onClick={()=>void start()} disabled={!config?.enabled||busy}>Start a new conversation</Button></div>:
      <>
       {conversation.messages.map(item=><div key={item.id} className={'ai-message '+(item.role==='USER'?'from-user':'from-bot')}><span className="ai-message-label">{item.role==='USER'?'You':'StitchMate AI'}</span><p>{item.content}</p>{Array.isArray(item.imageFileIds)&&item.imageFileIds.length>0&&<Tag>{item.imageFileIds.length} reference photo(s)</Tag>}</div>)}
@@ -113,7 +174,7 @@ function AiStudioScreen(){
     </div>
     {conversation&&<>
      {conversation.messages.length===0&&<div className="ai-starters">{examples.map(example=><button type="button" className="ai-starter" key={example} onClick={()=>void send(example)} disabled={busy}>{example}</button>)}</div>}
-     <form className="ai-composer" onSubmit={e=>{e.preventDefault();void send();}}>
+     <form className="ai-composer" onSubmit={e=>{e.preventDefault();setEditing(false);void send();}}>
       {stagedImages.length>0&&<div className="ai-upload-count"><ImagePlus size={15}/> {stagedImages.length} uploaded reference images <Button type="link" size="small" onClick={()=>setStagedImages([])}>Clear</Button></div>}
       <Input.TextArea rows={3} maxLength={1600} showCount value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Tell us what you want to stitch or alter…" aria-label="Your tailoring request" onPressEnter={e=>{if(!e.shiftKey){e.preventDefault();void send();}}} disabled={!config?.enabled||busy}/>
       <div className="ai-composer-actions">

@@ -1,0 +1,118 @@
+/* AI Studio keeps the desktop workspace; phones get a compact, scrollable chat. */
+.ai-studio .ai-history-desktop { display: contents; }
+.ai-studio .ai-history-mobile { display: none; }
+
+@media (max-width: 690px) {
+  html:has(.ai-studio) {
+    scroll-padding-top: 76px;
+    scroll-padding-bottom: calc(69px + env(safe-area-inset-bottom));
+  }
+  html:has(.ai-studio[data-editing='true']) { scroll-padding-bottom: 12px; }
+
+  .ai-studio { padding-bottom: 34px; }
+  .ai-studio .page-title { padding-block: 24px 14px; }
+  .ai-studio .page-title h1 {
+    font-size: clamp(1.65rem, 7.2vw, 2.1rem);
+    overflow-wrap: anywhere;
+  }
+
+  .ai-studio .ai-conversations,
+  .ai-studio .ai-chat,
+  .ai-studio .ai-brief,
+  .ai-studio .ai-recommendations { min-width: 0; }
+
+  .ai-studio .ai-side-heading { margin-bottom: 0; }
+  .ai-studio .ai-history-help { margin-block: 6px; }
+  .ai-studio .ai-history-desktop { display: none; }
+  .ai-studio .ai-history-mobile { display: block; margin-block: 6px; }
+
+  .ai-studio .ai-history-mobile summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding-inline: 2px;
+    cursor: pointer;
+    color: var(--sm-link);
+    font-size: .86rem;
+    font-weight: 700;
+    list-style: none;
+  }
+
+  .ai-studio .ai-history-mobile summary::-webkit-details-marker { display: none; }
+  .ai-studio .ai-history-mobile[open] summary svg { transform: rotate(180deg); }
+  .ai-studio .ai-history-list {
+    max-height: 180px;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .ai-studio .ai-history-item {
+    display: block;
+    width: 100%;
+    max-width: none;
+    margin-right: 0;
+  }
+
+  .ai-studio .ai-privacy-note { padding: 9px; }
+  .ai-studio .ai-chat { height: auto; min-height: 0; max-height: none; padding: 0; }
+  .ai-studio .ai-chat-heading { padding: 11px 12px; gap: 10px; }
+  .ai-studio .ai-bot-icon { width: 36px; height: 36px; }
+  .ai-studio .ai-chat-scroll {
+    flex: 0 1 auto;
+    min-height: 102px;
+    max-height: clamp(100px, calc(var(--ai-visible-height, 100dvh) * .46), 380px);
+    padding: 12px;
+    gap: 12px;
+  }
+
+  .ai-studio .ai-chat-scroll > * { flex-shrink: 0; }
+  .ai-studio .ai-welcome { padding: 17px 2px; }
+  .ai-studio .ai-sparkle {
+    width: 50px;
+    height: 50px;
+    border-radius: 15px;
+    margin-bottom: 12px;
+  }
+
+  .ai-studio .ai-welcome p { margin-block: 8px 16px; }
+  .ai-studio .ai-starters { padding-inline: 12px; }
+  .ai-studio .ai-starter { max-width: 100%; white-space: normal; }
+  .ai-studio .ai-message,
+  .ai-studio .ai-results,
+  .ai-studio .ai-gig-card { overflow-wrap: anywhere; }
+
+  .ai-studio .ai-composer { padding: 10px 12px 12px; }
+  .ai-studio .ai-composer textarea {
+    min-height: 75px;
+    max-height: min(32dvh, 140px);
+    font-size: 16px !important; /* Override AntD input sizing to prevent Safari focus zoom. */
+  }
+  .ai-studio .ai-brief :is(input, textarea, select) { font-size: 16px !important; }
+
+  .ai-studio .ai-composer-actions,
+  .ai-studio .ai-upload-count {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .ai-studio .ai-composer-actions { margin-top: 17px; }
+  .ai-studio .ai-composer-actions .ant-btn { min-height: 44px; }
+  .ai-studio .ai-booking-action .ant-btn {
+    height: auto;
+    min-width: 0;
+    padding-block: 10px;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .ai-studio .ai-booking-action .ant-btn > svg { flex-shrink: 0; }
+
+  /* Keep the fixed customer tabs out of the keyboard/composer space on this route only. */
+  body:has(.ai-studio[data-editing='true']) .mobile-app-tabbar { display: none; }
+  body:has(.ai-studio[data-editing='true']):has(.mobile-app-tabbar) { padding-bottom: 0; }
+}
+
+@media (min-width: 361px) and (max-width: 480px) {
+  .ai-studio .ai-packages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

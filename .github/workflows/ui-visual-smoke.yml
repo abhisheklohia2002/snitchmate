@@ -42,6 +42,8 @@ jobs:
         run: node apps/web/test/ui-smoke.cjs
       - name: Test opt-in live delivery tracking on mobile
         run: node apps/web/test/delivery-location-ui.cjs
+      - name: Test AI Studio phone layout and keyboard-sized composer
+        run: node apps/web/test/ai-studio-mobile.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
