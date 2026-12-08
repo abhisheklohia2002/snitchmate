@@ -535,3 +535,39 @@ label{color:var(--deep)}
  .ai-package small{max-width:90px}
  .ai-message{max-width:95%}
 }
+
+/* Native-style customer navigation, scoped to the existing phone breakpoint. */
+.mobile-app-tabbar{display:none}
+@media(max-width:690px){
+ body:has(.mobile-app-tabbar){padding-bottom:calc(61px + env(safe-area-inset-bottom,0px))}
+ .mobile-app-tabbar{
+  display:block;position:fixed;inset:auto 0 0;z-index:58;
+  padding:3px env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);
+  background:var(--sm-surface);border-top:1px solid var(--border);
+  box-shadow:0 -5px 24px rgba(21,40,32,.08);
+  --adm-color-primary:var(--sm-link);--adm-color-text-secondary:var(--muted);
+ }
+ .mobile-app-tabbar .adm-tab-bar-item{min-height:55px;min-width:0;padding:0}
+ .mobile-app-tabbar .adm-tab-bar-item-title{width:100%}
+ .mobile-app-tab-link{display:flex;align-items:center;justify-content:center;flex-direction:column;min-height:55px;gap:3px;color:inherit}
+ .mobile-app-tabbar .adm-tab-bar-item-title{font-weight:650;white-space:nowrap}
+ .mobile-app-tab-link:focus-visible{outline:2px solid var(--sm-link);outline-offset:-3px;border-radius:8px}
+}
+.gigs-mobile-filter{display:none}
+.gigs-mobile-sheet:not([open]){display:none}
+@media(max-width:690px){
+ .gigs-desktop-filter{display:none!important}
+ .gigs-mobile-filter{display:block;--adm-color-primary:var(--sm-link)}
+ .gigs-mobile-filter .adm-button,.gigs-mobile-sheet .adm-button-default:not(.adm-button-primary){background:var(--sm-surface);border-color:var(--border);color:var(--text)}
+ .gigs-filter-trigger{display:inline-flex;align-items:center;gap:9px}
+ .gigs-mobile-sheet{
+  inset:auto 0 0;margin:0;max-width:none;width:100%;max-height:calc(100dvh - 16px);border:0;
+  padding:22px max(20px,env(safe-area-inset-right,0px)) calc(22px + env(safe-area-inset-bottom,0px)) max(20px,env(safe-area-inset-left,0px));
+  border-radius:24px 24px 0 0;background:var(--sm-surface);color:var(--text);--adm-color-primary:var(--sm-link);
+ }
+ .gigs-mobile-sheet::backdrop{background:rgba(12,32,26,.58)}
+ .gigs-sheet-header{display:flex;align-items:center;justify-content:space-between;gap:10px}
+ .gigs-sheet-header h2{font-size:1.6rem}
+ .gigs-sheet-actions{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:18px}
+}
+@media(min-width:691px){.gigs-mobile-sheet{display:none}}

@@ -3,7 +3,7 @@ const {chromium}=require(process.env.UI_PLAYWRIGHT_ROOT+'/node_modules/playwrigh
 const fs=require('node:fs');
 fs.mkdirSync('artifacts/ui-screenshots',{recursive:true});
 (async()=>{
- const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+ const browser=await chromium.launch({headless:true,args:['--no-sandbox'],executablePath:process.env.UI_CHROMIUM_PATH||undefined});
  const cases=[
   {name:'desktop-1440',width:1440,height:900,menu:false},
   {name:'laptop-1024',width:1024,height:768,menu:true},
@@ -55,6 +55,35 @@ fs.mkdirSync('artifacts/ui-screenshots',{recursive:true});
   await page.close();
   console.log('PASS UI '+config.name+' no overflow, navigation usable');
  }
+ const navPage=await browser.newPage({viewport:{width:390,height:844}});
+ await navPage.route('**/api/v1/gigs*',route=>route.fulfill({status:200,contentType:'application/json',body:'{"items":[],"total":0}'}));
+ await navPage.goto('http://127.0.0.1:3000/',{waitUntil:'domcontentloaded'});
+ const bottomNav=navPage.getByRole('navigation',{name:'StitchMate mobile tabs'});
+ await bottomNav.waitFor();
+ assert.equal(await bottomNav.getByRole('link',{name:'Home'}).getAttribute('aria-current'),'page');
+ await bottomNav.getByRole('link',{name:'Explore'}).focus();
+ await navPage.keyboard.press('Enter');
+ await navPage.waitForURL('**/gigs');
+ assert.equal(await bottomNav.getByRole('link',{name:'Explore'}).getAttribute('aria-current'),'page');
+ await navPage.getByRole('button',{name:'Filter by pincode'}).click();
+ const sheet=navPage.getByRole('dialog',{name:'Filter gigs'});
+ await sheet.getByLabel('Serviceable pincode').fill('110');
+ await sheet.getByRole('button',{name:'Find gigs'}).click();
+ await sheet.getByText('Enter a 6-digit pincode.').waitFor();
+ await sheet.getByLabel('Serviceable pincode').fill('110086');
+ const filterRequest=navPage.waitForRequest(r=>r.url().includes('/api/v1/gigs?pincode=110086'));
+ await sheet.getByRole('button',{name:'Find gigs'}).click();
+ await filterRequest;
+ assert.equal(await sheet.isVisible(),false);
+ await navPage.getByRole('button',{name:'Pincode: 110086'}).click();
+ await navPage.keyboard.press('Escape');
+ assert.equal(await sheet.isVisible(),false,'Escape should close the mobile filter');
+ await navPage.setViewportSize({width:1440,height:900});
+ await bottomNav.waitFor({state:'hidden'});
+ await navPage.getByRole('button',{name:'Find gigs'}).waitFor();
+ console.log('PASS mobile bottom navigation, keyboard selection, filter validation and desktop fallback');
+ await navPage.close();
+
  const routePage=await browser.newPage({viewport:{width:390,height:844}});
  for(const route of ['/services','/gigs','/tailors','/orders','/tailor/dashboard','/admin','/notifications','/ai-studio']){
   const result=await routePage.goto('http://127.0.0.1:3000'+route,{waitUntil:'domcontentloaded'});

@@ -1,14 +1,17 @@
-import type {Metadata} from 'next';
+import type {Metadata,Viewport} from 'next';
 import Link from 'next/link';
 import {ArrowUpRight,Scissors,ShieldCheck,Truck} from 'lucide-react';
 import './globals.css';
 import 'leaflet/dist/leaflet.css';
 import {AuthProvider} from '@/components/Auth';
 import {Nav} from '@/components/Nav';
+import {MobileTabBar} from '@/components/MobileTabBar';
 import {AntdRegistry} from '@ant-design/nextjs-registry';
 import {StitchThemeProvider} from '@/components/ThemeProvider';
 import {NotificationProvider} from '@/components/NotificationProvider';
 import {initialThemeScript} from '@/lib/theme-script';
+
+export const viewport:Viewport={width:'device-width',initialScale:1,viewportFit:'cover'};
 
 export const metadata:Metadata={
  title:'StitchMate | Tailoring at your doorstep',
@@ -32,5 +35,6 @@ export default function RootLayout({children}:{children:React.ReactNode}){
     </div>
     <div className="container footer-bottom"><span>© {new Date().getFullYear()} StitchMate. Made to fit your life.</span><span>Currently serving selected Delhi NCR pincodes · <Link href="/help">Policies <ArrowUpRight size={13}/></Link></span></div>
   </footer>
+  <MobileTabBar/>
  </NotificationProvider></AuthProvider></StitchThemeProvider></AntdRegistry></body></html>;
 }
