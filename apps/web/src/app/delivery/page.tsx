@@ -2,6 +2,7 @@
 import {useState} from 'react';
 import {RequireAuth} from '@/components/Auth';
 import {PageTitle,useLoad,Alert} from '@/components/Shared';
+import {RiderLocationSharing} from '@/components/DeliveryLiveLocation';
 import {post,upload,dateTime,textStatus} from '@/lib/api';
 type Partner={id:string;displayName:string;servicePincode:string;vehicleType:string;status:string;available:boolean};
 type Available={id:string;direction:string;status:string;scheduledAt:string|null;order:{orderNumber:string;tailor:{shopName:string;pincode:string};pickupAddress:{pincode:string};returnAddress:{pincode:string}}};
@@ -44,6 +45,7 @@ function Screen(){
     <p>{dest(j)} · Parcel {j.packageId}</p><p className="small-note">{j.scheduledAt?dateTime(j.scheduledAt):'Time assigned by operations'}</p>
     <p><strong>Workshop:</strong> {j.order.tailor.shopName}, {j.order.tailor.address}</p>
     <p><strong>Customer:</strong> {j.direction==='INBOUND'||j.direction==='REWORK_INBOUND'?j.order.pickupAddress.name:j.order.returnAddress.name}, {j.direction==='INBOUND'||j.direction==='REWORK_INBOUND'?j.order.pickupAddress.line1:j.order.returnAddress.line1}, {j.direction==='INBOUND'||j.direction==='REWORK_INBOUND'?j.order.pickupAddress.city:j.order.returnAddress.city} · {j.direction==='INBOUND'||j.direction==='REWORK_INBOUND'?j.order.pickupAddress.phone:j.order.returnAddress.phone}</p>
+    {j.status==='PICKED_UP'&&<RiderLocationSharing jobId={j.id}/> }
     {['ASSIGNED','PICKED_UP'].includes(j.status)&&(()=>{
      const step=j.status==='ASSIGNED'?'SENDER_PICKUP':'RECIPIENT_DROPOFF';
      const count=j.order.items.reduce((n,item)=>n+item.quantity,0);

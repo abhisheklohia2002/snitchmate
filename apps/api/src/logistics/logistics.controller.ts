@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Param, Post, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, OnModuleDestroy, OnModuleInit, Param, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Db } from '../core/db';
+import type {Prisma} from '@prisma/client';
 import { AuthService } from '../auth/auth.service';
 import { OrdersService } from '../orders/orders.service';
 import { must,parse } from '../core/http';
@@ -11,9 +12,72 @@ import { sendOtp } from '../core/otp-delivery';
 const schedule=z.object({scheduledAt:z.string().datetime({offset:true})});
 const proofSchema=z.object({step:z.enum(['SENDER_PICKUP','RECIPIENT_DROPOFF']),otp:z.string().regex(/^\d{6}$/),itemCount:z.number().int().min(1).max(100),sealId:z.string().min(3).max(100),conditionNote:z.string().min(3).max(1000),proofFileId:z.string().uuid()});
 function otpHash(jobId:string,step:string,code:string){return createHmac('sha256',process.env.OTP_SECRET!).update(`${jobId}:${step}:${code}`).digest('hex');}
+const trackingPoint=z.object({latitude:z.number().finite().min(-90).max(90),longitude:z.number().finite().min(-180).max(180)}).strict();
+const trackingUpdate=trackingPoint.extend({sessionId:z.string().uuid()});
+const trackingTtlMs=45_000;
+const trackingStages:Record<string,string>={INBOUND:'INBOUND_TRANSIT',OUTBOUND:'OUTBOUND_TRANSIT',REWORK_INBOUND:'REWORK_APPROVED',REWORK_OUTBOUND:'OUTBOUND_TRANSIT'};
+const approximate=(n:number)=>Math.round(n*1000)/1000;
 @Controller()
-export class LogisticsController {
+export class LogisticsController implements OnModuleInit,OnModuleDestroy {
+ private trackingSweep?:NodeJS.Timeout;
+ onModuleInit(){
+  const remove=()=>void this.db.logisticsLiveLocation.deleteMany({where:{expiresAt:{lte:new Date()}}}).catch(()=>{});
+  remove();
+  this.trackingSweep=setInterval(remove,30_000).unref();
+ }
+ onModuleDestroy(){if(this.trackingSweep)clearInterval(this.trackingSweep);}
+
  constructor(private readonly db:Db,private readonly auth:AuthService,private readonly orders:OrdersService){}
+ // Serialize writes against handoff, assignment, and pickup-state updates on the parent job.
+ private async trackingJob(tx:Prisma.TransactionClient,id:string,courierId:string){
+  await tx.$queryRaw`SELECT "id" FROM "LogisticsJob" WHERE "id"=${id}::uuid FOR UPDATE`;
+  const job=await tx.logisticsJob.findUnique({where:{id},select:{courierId:true,status:true,direction:true,order:{select:{status:true}}}});
+  must(job?.courierId===courierId,'Delivery is not assigned to you','notfound');
+  must(job.status==='PICKED_UP'&&trackingStages[job.direction]===job.order.status,'Sharing is available only while a verified delivery is in transit','conflict');
+ }
+ @Post('courier/jobs/:id/live-location/start') async startTracking(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
+  const actor=await this.auth.require(req,['courier']);const jobId=parse(z.string().uuid(),id);const input=parse(trackingPoint,body);
+  return this.db.$transaction(async tx=>{
+   await this.trackingJob(tx,jobId,actor.id);
+   const now=new Date(),sessionId=randomUUID();
+   const point={courierId:actor.id,sessionId,latitude:approximate(input.latitude),longitude:approximate(input.longitude),receivedAt:now,expiresAt:new Date(now.getTime()+trackingTtlMs)};
+   await tx.logisticsLiveLocation.upsert({where:{jobId},create:{jobId,...point},update:point});
+   return {sessionId};
+  });
+ }
+ @Post('courier/jobs/:id/live-location') async updateTracking(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
+  const actor=await this.auth.require(req,['courier']);const jobId=parse(z.string().uuid(),id);const input=parse(trackingUpdate,body);
+  return this.db.$transaction(async tx=>{
+   await this.trackingJob(tx,jobId,actor.id);
+   const now=new Date();
+   const current=await tx.logisticsLiveLocation.findFirst({where:{jobId,courierId:actor.id,sessionId:input.sessionId,expiresAt:{gt:now}}});
+   must(current,'Location sharing stopped; start it again from your delivery screen','conflict');
+   if(now.getTime()-current.receivedAt.getTime()<3500)return {shared:true};
+   await tx.logisticsLiveLocation.update({where:{jobId},data:{latitude:approximate(input.latitude),longitude:approximate(input.longitude),receivedAt:now,expiresAt:new Date(now.getTime()+trackingTtlMs)}});
+   return {shared:true};
+  });
+ }
+ @Delete('courier/jobs/:id/live-location/:sessionId') async stopTracking(@Req() req:Request,@Param('id') id:string,@Param('sessionId') session:string){
+  const actor=await this.auth.require(req,['courier']);const jobId=parse(z.string().uuid(),id),sessionId=parse(z.string().uuid(),session);
+  // A delayed stop from an older tab must not stop a new sharing session.
+  await this.db.$transaction(async tx=>{
+   await tx.$queryRaw`SELECT "id" FROM "LogisticsJob" WHERE "id"=${jobId}::uuid FOR UPDATE`;
+   await tx.logisticsLiveLocation.deleteMany({where:{jobId,courierId:actor.id,sessionId}});
+  });
+  return {shared:false};
+ }
+ @Get('orders/:id/live-location')
+ @Header('Cache-Control','private, no-store')
+ async customerTracking(@Req() req:Request,@Param('id') id:string){
+  const actor=await this.auth.require(req);const orderId=parse(z.string().uuid(),id);
+  const order=await this.db.order.findFirst({where:{id:orderId,customerId:actor.id},select:{status:true}});
+  must(order,'Order not found','notfound');
+  const job=await this.db.logisticsJob.findFirst({where:{orderId,status:'PICKED_UP',courierId:{not:null},OR:Object.entries(trackingStages).filter(([,status])=>status===order.status).map(([direction])=>({direction}))},select:{id:true,courierId:true,direction:true,liveLocation:{select:{courierId:true,latitude:true,longitude:true,receivedAt:true,expiresAt:true}}}});
+  if(!job)return {inTransit:false,location:null};
+  const point=job.liveLocation;
+  const location=point&&point.courierId===job.courierId&&point.expiresAt.getTime()>Date.now()?{latitude:point.latitude,longitude:point.longitude,receivedAt:point.receivedAt,expiresAt:point.expiresAt,direction:job.direction}:null;
+  return {inTransit:true,location};
+ }
  @Post('orders/:id/pickup-slots') async schedule(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
   const actor=await this.auth.require(req);const order=await this.orders.visible(id,actor);must(order.customerId===actor.id,'Not your order','forbidden');
   const input=parse(schedule,body);const time=new Date(input.scheduledAt);must(time.getTime()>Date.now()+60*60_000 && time.getTime()<Date.now()+21*86400_000,'Pickup must be 1 hour to 21 days in the future');
@@ -26,7 +90,7 @@ export class LogisticsController {
   const job=await this.db.logisticsJob.findUnique({where:{id}});must(job && ['UNASSIGNED','PICKUP_SCHEDULED','FAILED_ATTEMPT','ASSIGNED'].includes(job.status),'Job cannot be assigned','conflict');
   const courier=await this.db.userRole.findFirst({where:{userId:input.courierId,role:'courier'}});must(courier,'Courier account not found');
   const alreadyPickedUp=!!await this.db.logisticsHandoff.findFirst({where:{jobId:id,step:'SENDER_PICKUP'}});
-  const updated=await this.db.logisticsJob.update({where:{id},data:{courierId:input.courierId,status:alreadyPickedUp?'PICKED_UP':'ASSIGNED',...(input.scheduledAt?{scheduledAt:new Date(input.scheduledAt)}:{})}});
+  const updated=await this.db.$transaction(async tx=>{const next=await tx.logisticsJob.update({where:{id},data:{courierId:input.courierId,status:alreadyPickedUp?'PICKED_UP':'ASSIGNED',...(input.scheduledAt?{scheduledAt:new Date(input.scheduledAt)}:{})}});await tx.logisticsLiveLocation.deleteMany({where:{jobId:id}});return next;});
   await this.db.auditLog.create({data:{actorId:actor.id,action:'COURIER_ASSIGNED',resource:'LOGISTICS',resourceId:id,context:{courierId:input.courierId}}});return updated;
  }
  @Get('courier/jobs') async courierJobs(@Req() req:Request){const actor=await this.auth.require(req,['courier']);return this.db.logisticsJob.findMany({where:{courierId:actor.id},select:{id:true,direction:true,status:true,packageId:true,scheduledAt:true,order:{select:{orderNumber:true,tailor:{select:{shopName:true,address:true}},pickupAddress:{select:{name:true,phone:true,line1:true,city:true,pincode:true}},returnAddress:{select:{name:true,phone:true,line1:true,city:true,pincode:true}}}}}});}
@@ -79,6 +143,7 @@ export class LogisticsController {
    const spent=await tx.handoffCode.updateMany({where:{id:challenge.id,usedAt:null},data:{usedAt:new Date()}});must(spent.count===1,'Code already used','conflict');
    const record=await tx.logisticsHandoff.create({data:{jobId:id,step:input.step,fromParty:isSender?(isInbound?'CUSTOMER':'TAILOR'):'COURIER',toParty:isSender?'COURIER':(isInbound?'TAILOR':'CUSTOMER'),itemCount:input.itemCount,sealId:input.sealId,proofFileId:input.proofFileId,conditionNote:input.conditionNote,verifiedById:actor.id}});
    await tx.logisticsJob.update({where:{id},data:{status:isSender?'PICKED_UP':'DELIVERED',sealId:input.sealId}});
+   await tx.logisticsLiveLocation.deleteMany({where:{jobId:id}});
    if(to!==job.order.status)await this.orders.transition(tx,job.order,to,actor.id,`Custody verified: ${input.step}`);
    return record;
   });
@@ -86,7 +151,7 @@ export class LogisticsController {
  @Post('admin/logistics/jobs/:id/fail-attempt') async fail(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
   const actor=await this.auth.require(req,['admin']);const input=parse(z.object({reason:z.string().min(10).max(1000),rescheduleAt:z.string().datetime({offset:true}).optional()}),body);
   const job=await this.db.logisticsJob.findUnique({where:{id}});must(job && !['DELIVERED','CANCELLED'].includes(job.status),'Job not active','conflict');
-  await this.db.logisticsJob.update({where:{id},data:{status:'FAILED_ATTEMPT',attempts:{increment:1},...(input.rescheduleAt?{scheduledAt:new Date(input.rescheduleAt)}:{})}});
+  await this.db.$transaction(async tx=>{await tx.logisticsJob.update({where:{id},data:{status:'FAILED_ATTEMPT',attempts:{increment:1},...(input.rescheduleAt?{scheduledAt:new Date(input.rescheduleAt)}:{})}});await tx.logisticsLiveLocation.deleteMany({where:{jobId:id}});});
   await this.db.auditLog.create({data:{actorId:actor.id,action:'DELIVERY_ATTEMPT_FAILED',resource:'LOGISTICS',resourceId:id,context:input}});
   return {status:'FAILED_ATTEMPT',retryAvailable:true};
  }

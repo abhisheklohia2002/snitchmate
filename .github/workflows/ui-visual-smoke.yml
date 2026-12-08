@@ -40,6 +40,8 @@ jobs:
           exit 1
       - name: Check responsive UI at five viewports and six app routes
         run: node apps/web/test/ui-smoke.cjs
+      - name: Test opt-in live delivery tracking on mobile
+        run: node apps/web/test/delivery-location-ui.cjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
