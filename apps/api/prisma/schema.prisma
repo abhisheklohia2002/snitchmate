@@ -322,8 +322,21 @@ model LogisticsJob {
   order      Order              @relation(fields:[orderId],references:[id])
   handoffs   LogisticsHandoff[]
   otpCodes   HandoffCode[]
+  liveLocation LogisticsLiveLocation?
   @@unique([orderId,direction])
   @@index([status,scheduledAt])
+}
+// Only the latest coarse point, never a route or location history.
+model LogisticsLiveLocation {
+  jobId       String       @id @db.Uuid
+  courierId   String       @db.Uuid
+  sessionId   String       @db.Uuid
+  latitude    Float
+  longitude   Float
+  receivedAt  DateTime
+  expiresAt   DateTime
+  job         LogisticsJob @relation(fields:[jobId],references:[id],onDelete:Cascade)
+  @@index([expiresAt])
 }
 model HandoffCode {
   id        String       @id @default(uuid()) @db.Uuid
