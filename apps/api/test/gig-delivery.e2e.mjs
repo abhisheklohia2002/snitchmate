@@ -3,7 +3,8 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 
-assert.ok(['localhost','127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname),'Run these fixtures only against a disposable local database');
+const dbUrl = new URL(process.env.DATABASE_URL);
+assert.ok(['localhost','127.0.0.1'].includes(dbUrl.hostname),'Run these fixtures only against a disposable local database');
 const db = new PrismaClient();
 const base = 'http://127.0.0.1:4010/api/v1';
 const origin = 'http://localhost:3000';
