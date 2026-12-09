@@ -3,6 +3,8 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 
+const dbUrl = new URL(process.env.DATABASE_URL);
+assert.ok(['localhost','127.0.0.1'].includes(dbUrl.hostname),'Run these fixtures only against a disposable local database');
 const db = new PrismaClient();
 const base = 'http://127.0.0.1:4010/api/v1';
 const origin = 'http://localhost:3000';
@@ -103,9 +105,18 @@ async function run(){
   note('gig booking snapshots selected package and enforces validated tier');
   await request('POST','/orders/'+order.id+'/request-quote',{},customer);
   await request('POST','/tailor/requests/'+order.id+'/accept',{},owner);
+  const ratePath='/admin/finance/tailor-rates/'+tailor.id;
+  await request('POST',ratePath,{rateBps:2000},customer,403);
+  await request('POST',ratePath,{rateBps:10001},admin,400);
+  await request('POST',ratePath,{rateBps:2000},admin);
   const issued=await request('POST','/tailor/orders/'+order.id+'/quotes',{lines:[{orderItemId:order.items[0].id,description:'CI denim hem',quantity:1,unitPricePaise:'25000'}],
     logisticsPaise:'14900',taxPaise:'0',discountPaise:'0',validHours:48},owner);
   await request('POST','/orders/'+order.id+'/quotes/'+issued.id+'/accept',{},customer);
+  await request('POST',ratePath,{rateBps:500},admin);
+  assert.equal((await db.quoteCommission.findUniqueOrThrow({where:{quoteId:issued.id}})).rateBps,2000);
+  assert.equal((await request('GET','/admin/finance/tailor-rates',undefined,admin)).tailors.find(t=>t.id===tailor.id).commissionPolicy.rateBps,500);
+  assert.equal('commissionSnapshot' in issued,false);
+  note('only admin can change per-tailor rates; an accepted quote keeps its snapshot');
   await request('POST','/orders/'+order.id+'/checkout',undefined,customer,400); // idempotency key required
   // Checkout with explicit stable idempotency key; normal business API, no external payment.
   const paymentRes=await fetch(base+'/orders/'+order.id+'/checkout',{method:'POST',headers:{Cookie:customer.cookie,Origin:origin,'Idempotency-Key':'ci-checkout-'+order.id}});
@@ -194,6 +205,28 @@ async function run(){
   assert.equal(finalOrder.logistics.length,2);
   assert.equal(finalOrder.logistics.every(j=>j.handoffs.length===2),true);
   note('both physical delivery legs have exactly two authenticated custody handoffs');
+  const financePath='/admin/finance/orders/'+order.id;
+  const preparePath='/admin/payouts/'+order.id+'/prepare';
+  await request('GET',financePath,undefined,customer,403);
+  await request('POST',preparePath,{},admin,409);
+  await db.orderStatusEvent.updateMany({where:{orderId:order.id,to:'DELIVERED'},data:{createdAt:new Date(Date.now()-8*86400000)}});
+  const payout=await request('POST',preparePath,{},admin);
+  assert.equal(payout.commissionPaise,'5000');
+  assert.equal(payout.netPaise,'20000');
+  assert.equal((await request('POST',preparePath,{},admin)).id,payout.id);
+  assert.equal((await request('GET',financePath,undefined,admin)).margin,null);
+  const costs={pickupPaise:'6000',returnPaise:'6000',gatewayPaise:'1000',otherPaise:'0'};
+  await request('POST',financePath+'/costs',{...costs,revision:0},customer,403);
+  await request('POST',financePath+'/costs',{...costs,pickupPaise:'-1',revision:0},admin,400);
+  await request('POST',financePath+'/costs',{...costs,revision:0},admin);
+  await request('POST',financePath+'/costs',{...costs,revision:0},admin,409);
+  assert.equal((await request('GET','/admin/finance/orders/'+finalOrder.orderNumber,undefined,admin)).margin,'6900');
+  await request('POST',financePath+'/costs',{...costs,otherPaise:'100',revision:1},admin);
+  assert.equal((await request('GET',financePath,undefined,admin)).margin,'6800');
+  assert.equal(await db.auditLog.count({where:{resourceId:order.id,action:'ORDER_OPERATING_COSTS_RECORDED'}}),2);
+  await request('POST',ratePath,{rateBps:null},admin);
+  assert.equal(await db.tailorCommission.count({where:{tailorId:tailor.id}}),0);
+  note('completed order uses the original commission, with administrator-only cost edits and audit history');
   console.log('E2E PASS: '+checks+' real PostgreSQL + Nest HTTP assertions, mock OTP and mock payment, fixture media metadata');
 }
 try{await run();}finally{await db.$disconnect();}

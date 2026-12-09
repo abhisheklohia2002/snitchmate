@@ -107,6 +107,8 @@ export class OrdersService {
    const latest=await tx.quote.findFirst({where:{orderId:order.id},orderBy:{revision:'desc'}});
    if(latest)await tx.quote.update({where:{id:latest.id},data:{status:'SUPERSEDED'}});
    const quote=await tx.quote.create({data:{orderId:order.id,revision:(latest?.revision??0)+1,...prices,notes:input.notes,validUntil:new Date(Date.now()+(input.validHours??48)*3600_000),lines:{create:input.lines.map(l=>({...l,unitPricePaise:parsePaise(l.unitPricePaise),totalPaise:parsePaise(l.unitPricePaise)*BigInt(l.quantity)}))}},include:{lines:true}});
+   const policy=await tx.tailorCommission.findUnique({where:{tailorId:order.tailorId}});
+   await tx.quoteCommission.create({data:{quoteId:quote.id,rateBps:policy?.rateBps??Number(process.env.PLATFORM_COMMISSION_BPS??'1500')}});
    if(order.status==='QUOTE_PENDING')await tx.orderStatusEvent.create({data:{orderId:id,from:'QUOTE_PENDING',to:'QUOTE_READY',actorId:actor.id}});
    await tx.order.update({where:{id},data:{status:'QUOTE_READY'}});
    await tx.outboxEvent.create({data:{topic:'order.quote_ready',payload:{orderId:id,quoteId:quote.id}}});

@@ -89,6 +89,7 @@ model ServiceZone {
   updatedAt        DateTime @updatedAt
 }
 model Tailor {
+  commissionPolicy TailorCommission?
   id                 String            @id @default(uuid()) @db.Uuid
   ownerId            String            @db.Uuid
   shopName           String
@@ -203,6 +204,7 @@ model UploadedFile {
   @@index([ownerId,status])
 }
 model Order {
+  operatingCost OrderOperatingCost?
   id                String           @id @default(uuid()) @db.Uuid
   orderNumber       String           @unique
   customerId        String           @db.Uuid
@@ -259,6 +261,7 @@ model OrderItem {
   @@index([orderId])
 }
 model Quote {
+  commissionSnapshot QuoteCommission?
   id             String      @id @default(uuid()) @db.Uuid
   orderId        String      @db.Uuid
   revision       Int
@@ -587,4 +590,26 @@ model AiDailyUsage {
   tokensUsed   Int       @default(0)
   user         User      @relation(fields:[userId], references:[id], onDelete:Cascade)
   @@id([userId,day])
+}
+
+model TailorCommission {
+  tailorId String @id @db.Uuid
+  rateBps Int
+  tailor Tailor @relation(fields: [tailorId], references: [id], onDelete: Cascade)
+}
+
+model QuoteCommission {
+  quoteId String @id @db.Uuid
+  rateBps Int
+  quote Quote @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+}
+
+model OrderOperatingCost {
+  orderId String @id @db.Uuid
+  revision Int @default(1)
+  pickupPaise BigInt
+  returnPaise BigInt
+  gatewayPaise BigInt
+  otherPaise BigInt
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 }
