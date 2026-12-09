@@ -107,6 +107,8 @@ export class OrdersService {
    const latest=await tx.quote.findFirst({where:{orderId:order.id},orderBy:{revision:'desc'}});
    if(latest)await tx.quote.update({where:{id:latest.id},data:{status:'SUPERSEDED'}});
    const quote=await tx.quote.create({data:{orderId:order.id,revision:(latest?.revision??0)+1,...prices,notes:input.notes,validUntil:new Date(Date.now()+(input.validHours??48)*3600_000),lines:{create:input.lines.map(l=>({...l,unitPricePaise:parsePaise(l.unitPricePaise),totalPaise:parsePaise(l.unitPricePaise)*BigInt(l.quantity)}))}},include:{lines:true}});
+   const policy=await tx.tailorCommission.findUnique({where:{tailorId:order.tailorId}});
+   await tx.quoteCommission.create({data:{quoteId:quote.id,rateBps:policy?.rateBps??Number(process.env.PLATFORM_COMMISSION_BPS??'1500')}});
    if(order.status==='QUOTE_PENDING')await tx.orderStatusEvent.create({data:{orderId:id,from:'QUOTE_PENDING',to:'QUOTE_READY',actorId:actor.id}});
    await tx.order.update({where:{id},data:{status:'QUOTE_READY'}});
    await tx.outboxEvent.create({data:{topic:'order.quote_ready',payload:{orderId:id,quoteId:quote.id}}});
@@ -148,6 +150,10 @@ export class OrdersService {
   const order=await this.visible(id,actor);must(order.customerId===actor.id,'Not your order','forbidden');must(['DELIVERED','COMPLETED'].includes(order.status),'Reviews are available after delivery','conflict');
   must(!order.review,'You have already reviewed this order','conflict');
   const input=parse(z.object({score:z.number().int().min(1).max(5),text:z.string().max(1000).optional()}),body);
-  return this.db.review.create({data:{orderId:id,...input}});
+  return this.db.$transaction(async tx=>{
+   const saved=await tx.review.createMany({data:{orderId:order.id,...input},skipDuplicates:true});
+   must(saved.count===1,'You have already reviewed this order','conflict');
+   return tx.review.findUniqueOrThrow({where:{orderId:order.id}});
+  });
  }
 }

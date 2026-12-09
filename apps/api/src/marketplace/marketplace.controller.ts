@@ -62,7 +62,20 @@ export class MarketplaceController {
   must(tailor?.status==='APPROVED','Tailor unavailable','notfound');
   return {id:tailor.id,slug:tailor.slug,shopName:tailor.shopName,description:tailor.description,pincode:tailor.pincode,latitude:tailor.locationVerifiedAt?tailor.latitude:null,longitude:tailor.locationVerifiedAt?tailor.longitude:null,turnaroundDays:tailor.turnaroundDays,services:tailor.services,zones:tailor.zones.map(z=>z.pincode)};
  }
- @Get('tailors/:slug') async tailor(@Param('slug') slug:string){const tailor=await this.db.tailor.findUnique({where:{slug},include:{services:{where:{active:true},include:{category:true}},portfolio:{where:{approved:true,permission:true}},zones:{where:{active:true}}}});must(tailor?.status==='APPROVED','Tailor not found','notfound');return {id:tailor.id,shopName:tailor.shopName,slug:tailor.slug,description:tailor.description,pincode:tailor.pincode,latitude:tailor.locationVerifiedAt?tailor.latitude:null,longitude:tailor.locationVerifiedAt?tailor.longitude:null,turnaroundDays:tailor.turnaroundDays,services:tailor.services,portfolio:tailor.portfolio,zones:tailor.zones.map(z=>z.pincode)};}
+ @Get('tailors/:slug') async tailor(@Param('slug') slug:string){
+  const tailor=await this.db.tailor.findUnique({where:{slug},include:{
+   services:{where:{active:true},include:{category:true}},portfolio:{where:{approved:true,permission:true}},zones:{where:{active:true}}
+  }});
+  must(tailor?.status==='APPROVED','Tailor not found','notfound');
+  // Return the summary only; no order IDs, reviewer identities or feedback text.
+  const reviews=await this.db.review.aggregate({where:{order:{tailorId:tailor.id}},_avg:{score:true},_count:{_all:true}});
+  return {
+   id:tailor.id,shopName:tailor.shopName,slug:tailor.slug,description:tailor.description,pincode:tailor.pincode,
+   latitude:tailor.locationVerifiedAt?tailor.latitude:null,longitude:tailor.locationVerifiedAt?tailor.longitude:null,
+   turnaroundDays:tailor.turnaroundDays,services:tailor.services,portfolio:tailor.portfolio,zones:tailor.zones.map(z=>z.pincode),
+   rating:reviews._avg.score===null?null:Math.round(reviews._avg.score*10)/10,reviewCount:reviews._count._all
+  };
+ }
  @Get('me/whatsapp-preferences') async whatsAppPreferences(@Req() req:Request){
   const actor=await this.auth.require(req);
   const user=await this.db.user.findUniqueOrThrow({where:{id:actor.id},select:{whatsappNotificationsOptInAt:true}});
