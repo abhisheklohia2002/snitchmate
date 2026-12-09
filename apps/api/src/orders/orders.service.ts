@@ -148,6 +148,10 @@ export class OrdersService {
   const order=await this.visible(id,actor);must(order.customerId===actor.id,'Not your order','forbidden');must(['DELIVERED','COMPLETED'].includes(order.status),'Reviews are available after delivery','conflict');
   must(!order.review,'You have already reviewed this order','conflict');
   const input=parse(z.object({score:z.number().int().min(1).max(5),text:z.string().max(1000).optional()}),body);
-  return this.db.review.create({data:{orderId:id,...input}});
+  return this.db.$transaction(async tx=>{
+   const saved=await tx.review.createMany({data:{orderId:order.id,...input},skipDuplicates:true});
+   must(saved.count===1,'You have already reviewed this order','conflict');
+   return tx.review.findUniqueOrThrow({where:{orderId:order.id}});
+  });
  }
 }

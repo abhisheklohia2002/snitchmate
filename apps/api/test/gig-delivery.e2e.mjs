@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 
+assert.ok(['localhost','127.0.0.1'].includes(new URL(process.env.DATABASE_URL).hostname),'Run these fixtures only against a disposable local database');
 const db = new PrismaClient();
 const base = 'http://127.0.0.1:4010/api/v1';
 const origin = 'http://localhost:3000';
@@ -92,6 +93,9 @@ async function run(){
   const photoAccess=await fetch(base+'/gigs/'+gig.slug+'/images/'+image.id,{redirect:'manual'});
   assert.equal(photoAccess.status,302,'published permitted image should redirect to a presigned URL');
   note('published portfolio photo has a short-lived private bucket URL');
+  const beforeRating=await request('GET','/tailors/'+tailor.slug);
+  assert.equal(beforeRating.rating,null);
+  assert.equal(beforeRating.reviewCount,0);
   const orderData={tailorId:tailor.id,serviceType:'ALTERATION',pickupAddressId:address.id,
     returnAddressId:address.id,gigId:gig.id,gigTier:'BASIC',
     items:[{categoryId:category.id,quantity:1,instructions:'Shorten the trouser legs by three centimetres and retain original hem',fileIds:[before.id]}]};
@@ -101,6 +105,7 @@ async function run(){
   assert.equal(persisted.gigTier,'BASIC');
   assert.equal(String(persisted.gigPackagePricePaise),'25000');
   note('gig booking snapshots selected package and enforces validated tier');
+  await request('POST','/orders/'+order.id+'/reviews',{score:5},customer,409);
   await request('POST','/orders/'+order.id+'/request-quote',{},customer);
   await request('POST','/tailor/requests/'+order.id+'/accept',{},owner);
   const issued=await request('POST','/tailor/orders/'+order.id+'/quotes',{lines:[{orderItemId:order.items[0].id,description:'CI denim hem',quantity:1,unitPricePaise:'25000'}],
@@ -184,7 +189,20 @@ async function run(){
   assert.equal(await db.logisticsLiveLocation.count({where:{jobId:outbound.id}}),0);
   note('return leg uses a separate, opt-in location session and clears after delivery');
   await request('POST','/orders/'+order.id+'/confirm-delivery',{},customer);
-  await request('POST','/orders/'+order.id+'/reviews',{score:5,text:'Great tailoring and pickup service'},customer);
+  const reviewPath='/orders/'+order.id+'/reviews';
+  await request('POST',reviewPath,{score:5},owner,403);
+  await request('POST',reviewPath,{score:6},customer,400);
+  const responses=await Promise.all([1,2].map(()=>fetch(base+reviewPath,{
+   method:'POST',headers:{'Content-Type':'application/json',Origin:origin,Cookie:customer.cookie},
+   body:JSON.stringify({score:5,text:'Great tailoring and pickup service'})
+  })));
+  assert.deepEqual(responses.map(r=>r.status).sort(),[201,409]);
+  const profile=await request('GET','/tailors/'+tailor.slug);
+  assert.equal(profile.rating,5);
+  assert.equal(profile.reviewCount,1);
+  assert.equal('reviews' in profile,false);
+  assert.ok(!JSON.stringify(profile).includes(customer.id));
+  note('verified order review is limited to its customer, de-duplicated and aggregated on the public tailor profile');
   const finalGig=await request('GET','/gigs/'+gig.slug);
   assert.equal(finalGig.rating,5);
   assert.equal(finalGig.reviewCount,1);
