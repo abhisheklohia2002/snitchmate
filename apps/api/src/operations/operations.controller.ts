@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Header, Param, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
@@ -7,6 +7,13 @@ import { AuthService } from '../auth/auth.service';
 import { OrdersService } from '../orders/orders.service';
 import { must,parse } from '../core/http';
 import { commissionPaise } from '@stitchmate/domain';
+import { calculateOrderMargin } from './order-margin';
+
+const costAmount = z.string().regex(/^(0|[1-9]\d{0,10})$/);
+const costInput = z.object({
+ revision:z.number().int().min(0).max(2147483646), pickupPaise:costAmount,returnPaise:costAmount,gatewayPaise:costAmount,otherPaise:costAmount
+}).strict();
+const orderLookup = z.string().trim().regex(/^(SM-\d{8}-[A-Z0-9]{8}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i);
 
 @Controller()
 export class OperationsController {
@@ -161,6 +168,65 @@ export class OperationsController {
   const payments=await this.db.paymentOrder.findMany({include:{order:{select:{orderNumber:true}},transactions:true},orderBy:{createdAt:'desc'},take:100});
   return {payouts,payments};
  }
+ @Header('Cache-Control','private, no-store')
+ @Get('admin/finance/orders/:key') async orderFinance(@Req() req:Request,@Param('key') key:string){
+  await this.auth.require(req,['admin','finance']);
+  const selector=parse(orderLookup,key);
+  const order=await this.db.order.findUnique({where:selector.toUpperCase().startsWith('SM-')?{orderNumber:selector.toUpperCase()}:{id:selector},select:{
+   id:true,orderNumber:true,status:true,acceptedQuoteId:true,operatingCost:true,
+   quotes:{select:{id:true,totalPaise:true,taxPaise:true,logisticsPaise:true}},
+   payout:{select:{netPaise:true,commissionPaise:true,status:true}},
+   payments:{where:{status:'PAID'},select:{provider:true,transactions:{where:{status:'CAPTURED'},select:{amountPaise:true}}}},
+   refunds:{select:{amountPaise:true,status:true}}
+  }});
+  must(order,'Order not found','notfound');
+  const quote=order.quotes.find(q=>q.id===order.acceptedQuoteId);
+  const amounts=calculateOrderMargin({
+   orderStatus:order.status,expected:quote?.totalPaise??null,tax:quote?.taxPaise??null,
+   captures:order.payments.flatMap(p=>p.transactions.map(t=>({...t,provider:p.provider}))),
+   refunds:order.refunds,payout:order.payout?.netPaise??null,costs:order.operatingCost
+  });
+  return {id:order.id,orderNumber:order.orderNumber,status:order.status,costs:order.operatingCost,payout:order.payout,
+    deliveryFee:quote?.logisticsPaise??null,tax:quote?.taxPaise??null,...amounts};
+ }
+ @Post('admin/finance/orders/:id/costs') async recordCosts(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
+  const actor=await this.auth.require(req,['admin','finance']);
+  const orderId=parse(z.string().uuid(),id);
+  const {revision,pickupPaise,returnPaise,gatewayPaise,otherPaise}=parse(costInput,body);
+  const amounts={pickupPaise:BigInt(pickupPaise),returnPaise:BigInt(returnPaise),gatewayPaise:BigInt(gatewayPaise),otherPaise:BigInt(otherPaise)};
+  return this.db.$transaction(async tx=>{
+   must(await tx.order.findUnique({where:{id:orderId},select:{id:true}}),'Order not found','notfound');
+   const previous=await tx.orderOperatingCost.findUnique({where:{orderId}});
+   const result=revision===0
+    ? await tx.orderOperatingCost.createMany({data:{orderId,...amounts},skipDuplicates:true})
+    : await tx.orderOperatingCost.updateMany({where:{orderId,revision},data:{...amounts,revision:{increment:1}}});
+   must(result.count===1,'Costs changed. Reload the order before saving.','conflict');
+   const asStrings=(costs:typeof amounts)=>Object.fromEntries(Object.entries(amounts).map(([key])=>[key,costs[key as keyof typeof amounts].toString()]));
+   await tx.auditLog.create({data:{actorId:actor.id,action:'ORDER_OPERATING_COSTS_RECORDED',resource:'ORDER',resourceId:orderId,
+    context:{revision:revision+1,previous:previous?asStrings(previous):null,current:asStrings(amounts)}}});
+   return {revision:revision+1};
+  });
+ }
+ @Header('Cache-Control','private, no-store')
+ @Get('admin/finance/tailor-rates') async tailorRates(@Req() req:Request,@Query('q') query?:string){
+  await this.auth.require(req,['admin']);
+  const name=parse(z.string().trim().max(100).optional(),query);
+  const tailors=await this.db.tailor.findMany({where:name?{shopName:{contains:name,mode:'insensitive'}}:undefined,
+   select:{id:true,shopName:true,status:true,commissionPolicy:{select:{rateBps:true}}},orderBy:[{shopName:'asc'},{id:'asc'}],take:101});
+  return {defaultRateBps:Number(process.env.PLATFORM_COMMISSION_BPS??'1500'),tailors:tailors.slice(0,100),hasMore:tailors.length>100};
+ }
+ @Post('admin/finance/tailor-rates/:id') async updateTailorRate(@Req() req:Request,@Param('id') id:string,@Body() body:unknown){
+  const actor=await this.auth.require(req,['admin']);
+  const tailorId=parse(z.string().uuid(),id);
+  const {rateBps}=parse(z.object({rateBps:z.number().int().min(0).max(10000).nullable()}).strict(),body);
+  return this.db.$transaction(async tx=>{
+   must(await tx.tailor.findUnique({where:{id:tailorId},select:{id:true}}),'Tailor not found','notfound');
+   if(rateBps===null) await tx.tailorCommission.deleteMany({where:{tailorId}});
+   else await tx.tailorCommission.upsert({where:{tailorId},create:{tailorId,rateBps},update:{rateBps}});
+   await tx.auditLog.create({data:{actorId:actor.id,action:'TAILOR_COMMISSION_UPDATED',resource:'TAILOR',resourceId:tailorId,context:{rateBps}}});
+   return {rateBps};
+  });
+ }
  @Post('admin/payouts/:orderId/prepare') async prepare(@Req() req:Request,@Param('orderId') id:string){
   const actor=await this.auth.require(req,['finance','admin']);const order=await this.orders.visible(id,actor);
   must(order.status==='COMPLETED' && order.paymentStatus==='PAID','Only completed and paid orders can be paid out','conflict');
@@ -168,9 +234,9 @@ export class OperationsController {
   const delivered=order.events.filter(e=>e.to==='DELIVERED').at(-1);
   must(delivered && Date.now()-delivered.createdAt.getTime()>Number(process.env.FIT_CLAIM_WINDOW_HOURS??48)*3600_000,'Wait until fitting claim window closes','conflict');
   const quote=order.quotes.find(q=>q.id===order.acceptedQuoteId);must(quote,'Accepted quote missing','conflict');
-  const commission=commissionPaise(quote.subtotalPaise,Number(process.env.PLATFORM_COMMISSION_BPS??'1500'));
-  const existing=await this.db.tailorPayout.findUnique({where:{orderId:id}});if(existing)return existing;
-  return this.db.tailorPayout.create({data:{orderId:id,tailorId:order.tailorId,grossPaise:quote.subtotalPaise,commissionPaise:commission,netPaise:quote.subtotalPaise-commission}});
+  const snapshot=await this.db.quoteCommission.findUnique({where:{quoteId:quote.id}});
+  const commission=commissionPaise(quote.subtotalPaise,snapshot?.rateBps??Number(process.env.PLATFORM_COMMISSION_BPS??'1500'));
+  return this.db.tailorPayout.upsert({where:{orderId:id},update:{},create:{orderId:id,tailorId:order.tailorId,grossPaise:quote.subtotalPaise,commissionPaise:commission,netPaise:quote.subtotalPaise-commission}});
  }
  @Post('admin/payouts/:id/approve') async approve(@Req() req:Request,@Param('id') id:string){
   const actor=await this.auth.require(req,['finance','admin']);return this.db.$transaction(async tx=>{
